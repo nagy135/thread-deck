@@ -105,7 +105,7 @@ final class DeckPanel: NSPanel {
     // After a click in a page, plain keys belong to it. A digit typed there must not run anything.
     if pageHasFocus, code != kVK_Escape, !mods.contains(.command) { return false }
     switch (code, mods) {
-    case (kVK_Escape, []): hide()
+    case (kVK_Escape, []), (kVK_ANSI_Q, []): hide()
     case (kVK_DownArrow, []), (kVK_ANSI_J, .control), (kVK_ANSI_N, .control): deck.move(1)
     case (kVK_UpArrow, []), (kVK_ANSI_K, .control), (kVK_ANSI_P, .control): deck.move(-1)
     case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):

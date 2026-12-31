@@ -47,6 +47,20 @@ final class PanelTests: XCTestCase {
     XCTAssertNil(deck.draft)
   }
 
+  func testCloseKeys() throws {
+    let deck = try FakeT3().deck([Action(name: "One", thread: "thread-1", message: "go")])
+    let panel = DeckPanel(deck: deck, run: { _ in }, open: { _ in })
+    for key in [kVK_Escape, kVK_ANSI_Q] {
+      panel.orderFront(nil)
+      XCTAssertTrue(panel.isVisible)
+      XCTAssertTrue(press(panel, key))
+      XCTAssertFalse(panel.isVisible)
+    }
+    deck.edit(deck.cards[0].action)
+    XCTAssertFalse(press(panel, kVK_ANSI_Q), "q is text while editing")
+    XCTAssertNotNil(deck.draft)
+  }
+
   func testPageLoadsKeepsItsKeysAndHandsOutLinks() async throws {
     let fake = try FakeT3()
     let file = fake.folder.appendingPathComponent("page.html")
@@ -80,6 +94,7 @@ final class PanelTests: XCTestCase {
     XCTAssertTrue(panel.makeFirstResponder(web))
     XCTAssertFalse(press(panel, kVK_ANSI_1))
     XCTAssertFalse(press(panel, kVK_Return))
+    XCTAssertFalse(press(panel, kVK_ANSI_Q))
     XCTAssertEqual(ran, 0, "Keys typed in a page must not run actions")
     panel.makeFirstResponder(nil)
     XCTAssertTrue(press(panel, kVK_ANSI_1))

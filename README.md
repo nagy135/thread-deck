@@ -26,7 +26,7 @@ This puts **Thread Deck** in Applications and links the `thread-deck` command in
 | ↩ | Run the selected action |
 | ⌘O | Open the thread in T3 Code |
 | ⌘N, ⌘E | New action, edit the selected one |
-| esc | Close |
+| esc or q | Close |
 
 ## Actions
 
@@ -42,7 +42,7 @@ To add one, copy a thread link in T3 Code, press **⌘N** in the deck and fill i
 
 When a thread shows a page, such as a chart, T3 Code saves it as an HTML file on this Mac. The deck shows the newest one from `~/.t3/userdata/attachments` above the reply, with the time it was made. Nothing is uploaded or served. Thread links in a page open T3 Code and other links open your browser.
 
-After you click in a page, digits and Return go to the page. Click beside it to use them for the deck again.
+After you click in a page, digits, Return and q go to the page. Click beside it to use them for the deck again.
 
 T3 Code's command line doesn't report pages, so the deck finds them by file name. A T3 Code update could change that. Threads started by `delegate_task` have shortened file names, so their pages aren't shown.
 
