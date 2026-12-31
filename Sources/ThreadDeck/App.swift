@@ -9,7 +9,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
   private var keys: HotKeys?
   private var item: NSStatusItem?
   private var watcher: AnyCancellable?
-  private var notifications = "not asked yet"
   private lazy var control = Control { [weak self] in self?.answer($0) ?? "" }
   private lazy var panel = DeckPanel(
     deck: deck, run: { [weak self] in self?.run($0) }, open: { [weak self] in self?.open($0) })
@@ -34,7 +33,6 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     watcher = deck.$cards.map { $0.filter { $0.run != nil }.count }.removeDuplicates()
       .sink { [weak self] count in self?.updateIcon(running: count) }
     control.start()
-    Task { await checkNotifications() }
     // Opening the app shows the deck. Starting with the Mac stays quiet unless
     // something is wrong, such as a shortcut taken by another app.
     let launch = NSAppleEventManager.shared().currentAppleEvent
@@ -60,10 +58,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
   private func run(_ id: String) {
     // Ask when the first run starts, so it is clear what the notifications are for.
-    Task {
-      _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-      await checkNotifications()
-    }
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     Task {
       if let reason = await deck.run(id), !panel.isVisible {
         notify(title: "Thread Deck", body: reason, action: id)
@@ -71,13 +66,19 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
   }
 
-  private func checkNotifications() async {
-    let settings = await UNUserNotificationCenter.current().notificationSettings()
-    switch settings.authorizationStatus {
-    case .notDetermined: notifications = "not asked yet"
-    case .denied: notifications = "off in System Settings"
-    default: notifications = "allowed"
+  /// Reads the setting each time, because it can change in System Settings.
+  private func notificationState() -> String {
+    let done = DispatchSemaphore(value: 0)
+    var state = "unknown"
+    UNUserNotificationCenter.current().getNotificationSettings { settings in
+      switch settings.authorizationStatus {
+      case .notDetermined: state = "not asked yet"
+      case .denied: state = "off in System Settings"
+      default: state = "allowed"
+      }
+      done.signal()
     }
+    return done.wait(timeout: .now() + 1) == .success ? state : "unknown"
   }
 
   private func answer(_ request: String) -> String {
@@ -96,7 +97,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
     let lines = deck.cards.map { "\($0.state)\t\($0.action.name)\t\($0.action.thread)" }
     let window = panel.isVisible ? "open" : "closed"
-    return (["Deck: \(window), shortcut: \(deck.config.shortcut), notifications: \(notifications)"] + lines
+    return (["Deck: \(window), shortcut: \(deck.config.shortcut), notifications: \(notificationState())"] + lines
       + (deck.notice.map { ["Notice: \($0)"] } ?? [])).joined(separator: "\n")
   }
 
@@ -126,8 +127,14 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     content.body = body
     content.sound = .default
     content.userInfo = ["action": action, "link": link?.absoluteString ?? ""]
-    UNUserNotificationCenter.current().add(
-      UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    let request = UNNotificationRequest(
+      identifier: UUID().uuidString, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(request) { [weak self] error in
+      guard let error else { return }
+      Task { @MainActor in
+        self?.deck.notice = "Could not show a notification: \(error.localizedDescription)"
+      }
+    }
   }
 
   nonisolated func userNotificationCenter(
