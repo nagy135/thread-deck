@@ -50,6 +50,25 @@ After you click in a page, the arrow keys scroll it. While you type in one of it
 
 T3 Code's command line doesn't report pages, so the deck finds them by file name. A T3 Code update could change that. Threads started by `delegate_task` have shortened file names, so their pages aren't shown.
 
+## Example: Machines
+
+[`apps/machines.py`](apps/machines.py) makes a page with the load, memory and storage of this Mac and every online Linux machine and Mac on your [Tailscale](https://tailscale.com) network. It connects with SSH, only reads and installs nothing. To use it, start a thread, add an action for it and turn on fresh context. A small, fast model is enough. Send this message, with your own path:
+
+```text
+Run `python3 ~/Code/thread-deck/apps/machines.py` once. It prints JSON. Show the file at `path` with html_render, using `title` and `height` from the JSON. Then reply with the text of `summary` and nothing else.
+```
+
+SSH has to work without a password. The script never accepts an unknown host key, so connect once in a terminal first. Machines that need another user, address or port go in `~/.config/thread-deck/machines.json`, by their Tailscale name:
+
+```json
+{
+  "server": "admin@server.example.ts.net",
+  "homeassistant": "ssh://root@homeassistant.example.ts.net:22222"
+}
+```
+
+A warning sign appears when the load is above the number of cores, now and over 5 minutes, or when 90% of the memory or 85% of the storage is used.
+
 ## Configuration
 
 The deck keeps its settings in `~/.config/thread-deck/config.json` and rereads them each time it opens.
@@ -84,6 +103,7 @@ thread-deck run "Weekly recap"  # Run an action
 ## Development
 
 ```sh
+python3 -m unittest discover apps                 # Tests the example
 swift test --parallel                             # Uses a stand-in for t3, never your threads
 THREAD_DECK_RENDER=/tmp swift test --filter testRender  # Save pictures of each state
 ```
