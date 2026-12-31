@@ -112,6 +112,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
       deck.select(card.id)
       return
     }
+    // Read the switch again. It can change while the thread works.
+    guard deck.config.actions.first(where: { $0.id == card.id })?.notify != false else { return }
     let title =
       outcome.isComplete
       ? "\(card.action.name) finished"

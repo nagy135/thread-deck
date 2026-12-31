@@ -191,6 +191,55 @@ final class DeckTests: XCTestCase {
     XCTAssertNil(cut, "A cut-off name could belong to another thread")
   }
 
+  func testSaysWhenARunMadeNoNewPage() async throws {
+    let fake = try FakeT3()
+    func page(_ number: Int) -> URL {
+      fake.folder.appendingPathComponent("thread-1-00000000-0000-0000-0000-00000000000\(number)-html.html")
+    }
+    try Data("old".utf8).write(to: page(1))
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: page(1).path)
+    let deck = try fake.deck([action()])
+    await deck.refresh(deck.cards[0].id)
+    XCTAssertEqual(deck.cards[0].state, .unavailable)
+    XCTAssertEqual(deck.cards[0].page?.file.lastPathComponent, page(1).lastPathComponent, "The last page needs no T3 Code")
+
+    try fake.show()
+    try fake.send(status: "completed", reply: "Done")
+    await deck.run(deck.cards[0].id)
+    XCTAssertEqual(deck.cards[0].runProblem, "The run made no new page. This is still the previous one.")
+    XCTAssertEqual(fake.text("settles"), "", "A run without its page needs a look")
+
+    try fake.hold(true)
+    let run = Task { await deck.run(deck.cards[0].id) }
+    await eventually("the run started") { fake.text("sends").split(separator: "\n").count == 2 }
+    XCTAssertTrue(deck.cards[0].isRefreshing)
+    try Data("new".utf8).write(to: page(2))
+    try fake.hold(false)
+    _ = await run.value
+    XCTAssertFalse(deck.cards[0].isRefreshing)
+    XCTAssertNil(deck.cards[0].runProblem)
+    XCTAssertEqual(deck.cards[0].page?.file.lastPathComponent, page(2).lastPathComponent)
+    XCTAssertEqual(fake.text("settles"), "thread-1\n")
+  }
+
+  func testTheSwitchKeepsTheThreadQuiet() async throws {
+    let fake = try FakeT3()
+    try fake.show()
+    try fake.send(status: "completed", reply: "Done")
+    let deck = try fake.deck([Action(name: "One", thread: "thread-1", message: "rerun")])
+    let id = deck.cards[0].id
+    await deck.run(id)
+    XCTAssertEqual(fake.text("messages"), "rerun\n")
+    deck.setNotify(false, for: id)
+    XCTAssertFalse(deck.cards[0].action.notify)
+    XCTAssertFalse(try Config.load(from: fake.config).actions[0].notify, "The switch stays as you left it")
+    await deck.run(id)
+    XCTAssertEqual(
+      fake.text("messages"),
+      "rerun\nrerun\n\nNo notifications for this run. Skip audio notification.\n")
+    XCTAssertEqual(deck.cards[0].action.message, "rerun", "Your message itself doesn't change")
+  }
+
   func testAStoppedThreadIsNotAFailure() async throws {
     let fake = try FakeT3()
     let deck = try fake.deck([action()])

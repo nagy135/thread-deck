@@ -27,7 +27,12 @@ struct DeckView: View {
         HStack(spacing: 0) {
           list.frame(width: 268)
           Divider()
-          if let card = deck.selected { Detail(card: card, run: run, open: open) } else { Spacer() }
+          if let card = deck.selected {
+            Detail(card: card, run: run, open: open, showsMessage: $deck.showsMessage,
+              setNotify: { deck.setNotify($0, for: card.id) })
+          } else {
+            Spacer()
+          }
         }
       }
       Divider()
@@ -96,9 +101,9 @@ struct DeckView: View {
         if !deck.isRecording { Text("esc  Cancel") }
         Spacer()
       } else {
-        Text("1–9  Run")
+        Text("1–9  Show")
         Text("↑ ↓  Select")
-        Text("↩  Run selected")
+        Text("R  Refresh")
         Text("⌘O  Open thread")
         Spacer()
         Text("⌘E  Edit")
@@ -116,7 +121,11 @@ private struct StatusLabel: View {
   var body: some View {
     TimelineView(.periodic(from: .now, by: 1)) { context in
       HStack(spacing: 5) {
-        Circle().fill(color).frame(width: 7, height: 7)
+        if card.isRefreshing {
+          Spinner(color: .secondaryLabelColor).frame(width: 10, height: 10)
+        } else {
+          Circle().fill(color).frame(width: 7, height: 7)
+        }
         Text(text(at: context.date)).font(.system(size: 12)).foregroundStyle(.secondary)
           .monospacedDigit().lineLimit(1)
       }
@@ -168,6 +177,8 @@ private struct Detail: View {
   let card: Card
   let run: (String) -> Void
   let open: (Card) -> Void
+  @Binding var showsMessage: Bool
+  let setNotify: (Bool) -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -180,21 +191,67 @@ private struct Detail: View {
           }
         }
         Spacer()
-        Button("Open thread") { open(card) }.disabled(card.snapshot?.appLink == nil)
-        Button("Run") { run(card.id) }.buttonStyle(.borderedProminent)
-          .disabled(card.run != nil || card.state == .needsAnswer)
+        Button { open(card) } label: {
+          HStack(spacing: 6) {
+            Text("T3")
+            Image(systemName: "arrow.up.forward").font(.system(size: 11, weight: .semibold))
+          }
+        }
+        .help("Open the thread in T3 Code (⌘O)").accessibilityLabel("Open thread in T3 Code")
+        .disabled(card.snapshot?.appLink == nil)
+        Group {
+          if card.isRefreshing {
+            Spinner(color: .labelColor).frame(width: 14, height: 14)
+              .frame(width: 29, height: 28)
+              .background(.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+              .help("Refreshing").accessibilityElement().accessibilityLabel("Refreshing")
+          } else {
+            Button { run(card.id) } label: {
+              Image(systemName: "arrow.clockwise").fontWeight(.semibold)
+            }
+            .buttonStyle(.borderedProminent).help("Refresh (R)").accessibilityLabel("Refresh")
+            .disabled(card.state == .needsAnswer)
+          }
+        }
+        // Keeps the button beside it in place.
+        .frame(width: 30, alignment: .trailing)
       }
       .controlSize(.large).padding(18)
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text("Sends").foregroundStyle(.secondary)
-        Text(card.action.message).font(.system(size: 12, design: .monospaced)).lineLimit(2)
-        if card.action.fresh { Text("with fresh context").foregroundStyle(.secondary) }
-        if let page = card.page {
-          Text("Page from \(page.date.formatted(Self.when(page.date)))").foregroundStyle(.secondary)
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 12) {
+          Button { showsMessage.toggle() } label: {
+            HStack(spacing: 5) {
+              Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
+                .rotationEffect(.degrees(showsMessage ? 90 : 0))
+              Text("Message")
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain).help("What a refresh sends to the thread")
+          .accessibilityValue(showsMessage ? "Unfolded" : "Folded")
+          if let page = card.page {
+            Text("Page from \(page.date.formatted(Self.when(page.date)))")
+          }
+          Spacer(minLength: 0)
+          if let key = card.action.shortcut, let shortcut = try? Shortcut(key) {
+            Text(shortcut.caps.joined())
+          }
+          Toggle("Notifications", isOn: Binding(get: { card.action.notify }, set: setNotify))
+            .toggleStyle(.switch).controlSize(.mini).fixedSize().foregroundStyle(.primary)
+            .help("Off also asks the thread not to notify you. Applies from the next refresh.")
         }
-        Spacer(minLength: 0)
-        if let key = card.action.shortcut, let shortcut = try? Shortcut(key) {
-          Text(shortcut.caps.joined()).foregroundStyle(.secondary)
+        .foregroundStyle(.secondary)
+        if showsMessage {
+          VStack(alignment: .leading, spacing: 6) {
+            ScrollView {
+              Text(card.action.message).font(.system(size: 12, design: .monospaced))
+                .lineSpacing(2).textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 120).fixedSize(horizontal: false, vertical: true)
+            if card.action.fresh { Text("Sent with fresh context").foregroundStyle(.secondary) }
+          }
+          .padding(.leading, 14)
         }
       }
       .font(.system(size: 12)).padding(.horizontal, 18).padding(.bottom, 12)
@@ -232,6 +289,48 @@ private struct Detail: View {
       return "This thread asked a question. Open it to answer before you run the action again."
     }
     return card.problem ?? card.runProblem ?? card.snapshot?.error
+  }
+}
+
+/// Turns while something is really running. The system animates the layer by
+/// itself, so the deck doesn't draw every frame.
+private struct Spinner: NSViewRepresentable {
+  let color: NSColor
+  func makeNSView(context: Context) -> SpinnerView { SpinnerView(color) }
+  func updateNSView(_ view: SpinnerView, context: Context) {}
+}
+
+private final class SpinnerView: NSView {
+  private let color: NSColor
+  private let arc = CAShapeLayer()
+
+  init(_ color: NSColor) {
+    self.color = color
+    super.init(frame: .zero)
+    wantsLayer = true
+    arc.fillColor = nil
+    arc.lineWidth = 2
+    arc.lineCap = .round
+    arc.strokeEnd = 0.7
+    layer?.addSublayer(arc)
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+    turn.toValue = -2 * Double.pi
+    turn.duration = 0.9
+    turn.repeatCount = .infinity
+    // It has to keep turning after the deck was closed and opened again.
+    turn.isRemovedOnCompletion = false
+    arc.add(turn, forKey: "turn")
+  }
+
+  required init?(coder: NSCoder) { fatalError("Not used") }
+
+  override var wantsUpdateLayer: Bool { true }
+  override func updateLayer() { arc.strokeColor = color.cgColor }
+  override func layout() {
+    super.layout()
+    arc.frame = bounds
+    arc.path = CGPath(ellipseIn: bounds.insetBy(dx: 1, dy: 1), transform: nil)
   }
 }
 

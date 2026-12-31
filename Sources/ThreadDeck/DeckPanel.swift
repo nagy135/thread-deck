@@ -1,7 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
-import WebKit
 
 final class DeckPanel: NSPanel {
   private let deck: Deck
@@ -47,7 +46,7 @@ final class DeckPanel: NSPanel {
           x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width,
           height: size.height), display: true)
     }
-    if pageHasFocus { makeFirstResponder(nil) }
+    if focusedPage != nil { makeFirstResponder(nil) }
     if NSApp.isHidden { NSApp.unhideWithoutActivation() }
     makeKeyAndOrderFront(nil)
     deck.refreshDue()
@@ -82,18 +81,23 @@ final class DeckPanel: NSPanel {
   override func sendEvent(_ event: NSEvent) {
     if event.type == .keyDown, handle(event) { return }
     // Clicking beside a page gives the keys back to the deck.
-    if event.type == .leftMouseDown, pageHasFocus,
-      !Self.isInPage(contentView?.hitTest(event.locationInWindow))
+    if event.type == .leftMouseDown, focusedPage != nil,
+      Self.page(around: contentView?.hitTest(event.locationInWindow)) == nil
     {
       makeFirstResponder(nil)
     }
     super.sendEvent(event)
   }
 
-  private var pageHasFocus: Bool { Self.isInPage(firstResponder as? NSView) }
+  private var focusedPage: DeckWebView? { Self.page(around: firstResponder as? NSView) }
 
-  private static func isInPage(_ view: NSView?) -> Bool {
-    sequence(first: view, next: { $0?.superview }).prefix { $0 != nil }.contains { $0 is WKWebView }
+  private static func page(around view: NSView?) -> DeckWebView? {
+    sequence(first: view, next: { $0?.superview }).prefix { $0 != nil }
+      .lazy.compactMap { $0 as? DeckWebView }.first
+  }
+
+  private static func digit(_ code: Int) -> Int? {
+    Shortcut.codes.first { $0.value == UInt32(code) }.flatMap { Int($0.key) }
   }
 
   /// Returns true when the deck used the key.
@@ -102,23 +106,22 @@ final class DeckPanel: NSPanel {
     let code = Int(event.keyCode)
     if deck.draft != nil { return handleEditing(code, mods) }
     guard !event.isARepeat || [kVK_DownArrow, kVK_UpArrow].contains(code) else { return true }
-    // After a click in a page, plain keys belong to it. A digit typed there must not run anything.
-    if pageHasFocus, code != kVK_Escape, !mods.contains(.command) { return false }
+    // After a click in a page, it gets the keys the deck has no use for, and all of them while you type.
+    if let page = focusedPage, code != kVK_Escape, !mods.contains(.command) {
+      let isDeckKey = [kVK_ANSI_R, kVK_ANSI_Q].contains(code) || Self.digit(code) != nil
+      if page.isTyping || !mods.isEmpty || !isDeckKey { return false }
+    }
     switch (code, mods) {
     case (kVK_Escape, []), (kVK_ANSI_Q, []): hide()
     case (kVK_DownArrow, []), (kVK_ANSI_J, .control), (kVK_ANSI_N, .control): deck.move(1)
     case (kVK_UpArrow, []), (kVK_ANSI_K, .control), (kVK_ANSI_P, .control): deck.move(-1)
-    case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []):
-      if let id = deck.selection { run(id) }
+    case (kVK_ANSI_R, []): if let id = deck.selection { run(id) }
     case (kVK_ANSI_O, .command): if let card = deck.selected { open(card) }
     case (kVK_ANSI_E, .command): if let card = deck.selected { deck.edit(card.action) }
     case (kVK_ANSI_N, .command): add()
     case (_, []):
-      guard let key = Shortcut.codes.first(where: { $0.value == UInt32(code) })?.key,
-        let number = Int(key), deck.cards.indices.contains(number - 1)
-      else { return false }
+      guard let number = Self.digit(code), deck.cards.indices.contains(number - 1) else { return false }
       deck.select(deck.cards[number - 1].id)
-      run(deck.cards[number - 1].id)
     // The reply text can be selected and copied.
     case (kVK_ANSI_C, .command): return edit(#selector(NSText.copy(_:)))
     default: return false

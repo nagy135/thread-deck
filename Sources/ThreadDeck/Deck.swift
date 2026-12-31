@@ -21,6 +21,9 @@ struct Card: Identifiable, Equatable {
   var checked: Date?
   var id: String { action.id }
 
+  /// The thread is making new output, no matter who asked for it.
+  var isRefreshing: Bool { state == .queued || state == .working }
+
   var state: State {
     if let snapshot, snapshot.needsAnswer { return .needsAnswer }
     if let run { return run.isQueued ? .queued : .working }
@@ -48,6 +51,8 @@ final class Deck: ObservableObject {
 
   private let t3: T3
   private let file: URL
+  /// Whether the details of what an action sends are unfolded.
+  @Published var showsMessage = false
   private var refreshing = Set<String>()
   private var preparing = Set<String>()
   private var configProblem: String?
@@ -140,6 +145,13 @@ final class Deck: ObservableObject {
     } catch { draftProblem = "\(error)" }
   }
 
+  func setNotify(_ on: Bool, for id: String) {
+    var next = config
+    guard let index = next.actions.firstIndex(where: { $0.id == id }) else { return }
+    next.actions[index].notify = on
+    do { try save(next) } catch { notice = "\(error)" }
+  }
+
   // MARK: Selection
 
   func select(_ id: String) {
@@ -174,14 +186,15 @@ final class Deck: ObservableObject {
   func refresh(_ id: String) async {
     guard let card = cards.first(where: { $0.id == id }), refreshing.insert(id).inserted else { return }
     defer { refreshing.remove(id) }
+    // The last page is on this Mac, so it shows before T3 Code answers.
+    let page = await t3.latestPage(card.action.thread)
+    update(id) { if $0.action.thread == card.action.thread { $0.page = page } }
     let result: Swift.Result<Snapshot, Error>
     do { result = .success(try await t3.show(card.action.thread)) } catch { result = .failure(error) }
-    let page = await t3.latestPage(card.action.thread)
     update(id) {
       // The action can point at another thread by now.
       guard $0.action.thread == card.action.thread else { return }
       $0.checked = Date()
-      $0.page = page
       switch result {
       case .success(let snapshot):
         if snapshot.thread != $0.snapshot?.thread { $0.runProblem = nil }
@@ -230,9 +243,10 @@ final class Deck: ObservableObject {
       $0.run = Card.Run(behind: snapshot.thread.activeRunId, isQueued: snapshot.thread.activeRunId != nil)
     }
     preparing.remove(id)
+    let before = await t3.latestPage(action.thread)
     let outcome: Outcome
     do {
-      outcome = try await t3.send(action.message, to: action.thread, fresh: action.fresh)
+      outcome = try await t3.send(action.request, to: action.thread, fresh: action.fresh)
     } catch {
       outcome = Outcome(status: "unknown", reply: nil, error: "\(error)")
     }
@@ -244,6 +258,12 @@ final class Deck: ObservableObject {
     await refresh(id)
     if !outcome.isComplete, !outcome.needsAnswer {
       update(id) { $0.runProblem = outcome.error ?? "The run ended as \(outcome.status)." }
+    }
+    // An old page must not pass for a new one.
+    if outcome.isComplete, let before {
+      update(id) {
+        if $0.page == before { $0.runProblem = "The run made no new page. This is still the previous one." }
+      }
     }
     if action.settle, outcome.isComplete { await settle(id) }
     if let card = cards.first(where: { $0.id == id }) { finished?(card, outcome) }

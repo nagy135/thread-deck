@@ -25,18 +25,22 @@ final class PanelTests: XCTestCase {
     var opened: [String] = []
     let panel = DeckPanel(deck: deck, run: { ran.append($0) }, open: { opened.append($0.id) })
     XCTAssertTrue(press(panel, kVK_ANSI_2))
-    XCTAssertTrue(press(panel, kVK_ANSI_2, repeats: true))
-    XCTAssertEqual(ran, [actions[1].id], "Holding a key must not run the action again")
     XCTAssertEqual(deck.selection, actions[1].id)
+    XCTAssertEqual(ran, [], "Numbers only switch between actions")
+    XCTAssertTrue(press(panel, kVK_ANSI_R))
+    XCTAssertTrue(press(panel, kVK_ANSI_R, repeats: true))
+    XCTAssertEqual(ran, [actions[1].id], "Holding a key must not run the action again")
     XCTAssertFalse(press(panel, kVK_ANSI_3))
     XCTAssertTrue(press(panel, kVK_DownArrow))
-    XCTAssertTrue(press(panel, kVK_Return))
+    XCTAssertFalse(press(panel, kVK_Return))
+    XCTAssertTrue(press(panel, kVK_ANSI_R))
     XCTAssertEqual(ran.last, actions[0].id)
     XCTAssertTrue(press(panel, kVK_ANSI_O, .command))
     XCTAssertEqual(opened, [actions[0].id])
 
     XCTAssertTrue(press(panel, kVK_ANSI_E, .command))
     XCTAssertFalse(press(panel, kVK_ANSI_2), "Digits are text while editing")
+    XCTAssertFalse(press(panel, kVK_ANSI_R), "r is text while editing")
     XCTAssertEqual(ran.count, 2)
     deck.isRecording = true
     XCTAssertTrue(press(panel, kVK_ANSI_2, .shift))
@@ -61,13 +65,49 @@ final class PanelTests: XCTestCase {
     XCTAssertNotNil(deck.draft)
   }
 
+  /// Goes through the window's own event path, as a real key press does.
+  func testClosesWhileRefreshing() async throws {
+    let fake = try FakeT3()
+    try fake.show()
+    try fake.send(status: "completed", reply: "Done")
+    try fake.hold(true)
+    let file = fake.folder.appendingPathComponent("thread-1-00000000-0000-0000-0000-000000000001-html.html")
+    try "<input type=checkbox autofocus>".write(to: file, atomically: true, encoding: .utf8)
+    let deck = try fake.deck([Action(name: "One", thread: "thread-1", message: "go")])
+    var running: Task<String?, Never>?
+    let panel = DeckPanel(deck: deck, run: { id in running = Task { await deck.run(id) } }, open: { _ in })
+    func send(_ code: Int) {
+      panel.sendEvent(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber,
+          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(code))!)
+    }
+    func web(in view: NSView?) -> DeckWebView? {
+      view as? DeckWebView ?? view?.subviews.lazy.compactMap { web(in: $0) }.first
+    }
+    panel.orderFront(nil)
+    await deck.refresh(deck.cards[0].id)
+    send(kVK_ANSI_R)
+    await eventually("the thread works") { deck.cards[0].state == .working && !fake.text("sends").isEmpty }
+    await eventually("the page is there") { web(in: panel.contentView) != nil }
+    for clickedInPage in [false, true] {
+      panel.orderFront(nil)
+      panel.makeFirstResponder(clickedInPage ? web(in: panel.contentView) : nil)
+      send(kVK_ANSI_Q)
+      XCTAssertFalse(panel.isVisible, "Clicked in the page: \(clickedInPage)")
+    }
+    XCTAssertTrue(deck.cards[0].isRefreshing, "Closing the deck must not stop the run")
+    try fake.hold(false)
+    _ = await running?.value
+  }
+
   func testPageLoadsKeepsItsKeysAndHandsOutLinks() async throws {
     let fake = try FakeT3()
     let file = fake.folder.appendingPathComponent("page.html")
     try """
-      <a id=t href="https://app.t3.codes/threads/env-1/a%3Ab">t</a>
+      <style>:root{--background:#0a0a0a;--foreground:#f5f5f5}html{background:var(--background)}</style><a id=t href="https://app.t3.codes/threads/env-1/a%3Ab">t</a>
       <a id=w target=_blank href="https://example.com/x">w</a>
-      <a id=f href="file:///etc/hosts">f</a><script>document.title = "ran"</script>
+      <a id=f href="file:///etc/hosts">f</a><input id=box type=checkbox><input id=text><script>document.title = "ran"</script>
       """.write(to: file, atomically: true, encoding: .utf8)
     let coordinator = PageView.Coordinator()
     var links: [String] = []
@@ -78,6 +118,12 @@ final class PanelTests: XCTestCase {
     web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
     coordinator.show(Page(file: file, date: Date()), in: web)
     await eventually("the page ran its script") { web.title == "ran" }
+    let color = try await web.evaluateJavaScript(
+      "getComputedStyle(document.documentElement).backgroundColor") as? String
+    XCTAssertEqual(color, "rgba(0, 0, 0, 0)", "The deck shows through the page")
+    let surface = try await web.evaluateJavaScript(
+      "getComputedStyle(document.documentElement).getPropertyValue('--background')") as? String
+    XCTAssertNotEqual(surface, "#0a0a0a")
     for id in ["t", "w", "f"] {
       _ = try? await web.evaluateJavaScript("document.getElementById('\(id)').click(); 1")
     }
@@ -92,13 +138,19 @@ final class PanelTests: XCTestCase {
     let panel = DeckPanel(deck: deck, run: { _ in ran += 1 }, open: { _ in })
     panel.contentView?.addSubview(web)
     XCTAssertTrue(panel.makeFirstResponder(web))
-    XCTAssertFalse(press(panel, kVK_ANSI_1))
-    XCTAssertFalse(press(panel, kVK_Return))
-    XCTAssertFalse(press(panel, kVK_ANSI_Q))
-    XCTAssertEqual(ran, 0, "Keys typed in a page must not run actions")
-    panel.makeFirstResponder(nil)
+    _ = try? await web.evaluateJavaScript("document.getElementById('box').focus(); 1")
     XCTAssertTrue(press(panel, kVK_ANSI_1))
-    XCTAssertEqual(ran, 1)
+    XCTAssertTrue(press(panel, kVK_ANSI_R))
+    XCTAssertEqual(ran, 1, "R refreshes after a click in the page too")
+    XCTAssertFalse(press(panel, kVK_DownArrow), "The page can scroll")
+    _ = try? await web.evaluateJavaScript("document.getElementById('text').focus(); 1")
+    await eventually("the deck knows that you type") { web.isTyping }
+    for key in [kVK_ANSI_1, kVK_ANSI_R, kVK_ANSI_Q] { XCTAssertFalse(press(panel, key)) }
+    XCTAssertEqual(ran, 1, "Text typed in a page must not run actions")
+    _ = try? await web.evaluateJavaScript("document.getElementById('text').blur(); 1")
+    await eventually("the field lost the focus") { !web.isTyping }
+    XCTAssertTrue(press(panel, kVK_ANSI_R))
+    XCTAssertEqual(ran, 2)
   }
 
   /// Set THREAD_DECK_RENDER to a folder to save pictures of each state.
@@ -119,7 +171,8 @@ final class PanelTests: XCTestCase {
     try fake.hold(true)
     let deck = try fake.deck([
       Action(name: "Thread runtimes", thread: "thread-1", message: "rerun", shortcut: "alt+shift+1"),
-      Action(name: "Morning inbox", thread: "thread-1", message: "/youtrack-inbox", fresh: true),
+      Action(name: "Morning inbox", thread: "thread-1", message: "/youtrack-inbox\n\n"
+        + (1...12).map { "\($0). Read every comment on the issue before you sum it up." }.joined(separator: "\n"), fresh: true),
       Action(name: "Weekly recap", thread: "thread-1", message: "Summarize last week"),
     ])
     for card in deck.cards { await deck.refresh(card.id) }
@@ -128,6 +181,11 @@ final class PanelTests: XCTestCase {
 
     for look in [NSAppearance.Name.aqua, .darkAqua] {
       try await render(deck, look, "deck", to: output)
+      deck.showsMessage = true
+      deck.select(deck.cards[1].id)
+      try await render(deck, look, "message", to: output)
+      deck.select(deck.cards[0].id)
+      deck.showsMessage = false
       deck.notice = "Weekly recap was not sent. Its thread is waiting for your answer."
       deck.edit(deck.cards[0].action)
       try await render(deck, look, "editor", to: output)

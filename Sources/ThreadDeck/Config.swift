@@ -9,16 +9,24 @@ struct Action: Codable, Identifiable, Equatable {
   var fresh = false
   /// Takes the thread off the active list after a successful run.
   var settle = true
+  /// Off keeps the deck quiet about its runs and asks the thread to be quiet too.
+  var notify = true
   var shortcut: String?
 
+  /// What the thread gets. The wording covers threads that send their own notifications.
+  var request: String {
+    notify ? message : message + "\n\nNo notifications for this run. Skip audio notification."
+  }
+
   init(name: String, thread: String, message: String, fresh: Bool = false, settle: Bool = true,
-    shortcut: String? = nil
+    notify: Bool = true, shortcut: String? = nil
   ) {
     self.name = name
     self.thread = thread
     self.message = message
     self.fresh = fresh
     self.settle = settle
+    self.notify = notify
     self.shortcut = shortcut
   }
 
@@ -30,6 +38,7 @@ struct Action: Codable, Identifiable, Equatable {
     message = try values.decode(String.self, forKey: .message)
     fresh = try values.decodeIfPresent(Bool.self, forKey: .fresh) ?? false
     settle = try values.decodeIfPresent(Bool.self, forKey: .settle) ?? true
+    notify = try values.decodeIfPresent(Bool.self, forKey: .notify) ?? true
     shortcut = try values.decodeIfPresent(String.self, forKey: .shortcut)
     id = try values.decodeIfPresent(String.self, forKey: .id) ?? "\(name)|\(thread)"
   }
