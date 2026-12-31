@@ -48,6 +48,7 @@ final class DeckPanel: NSPanel {
           height: size.height), display: true)
     }
     if pageHasFocus { makeFirstResponder(nil) }
+    if NSApp.isHidden { NSApp.unhideWithoutActivation() }
     makeKeyAndOrderFront(nil)
     deck.refreshDue()
     timer?.invalidate()
@@ -60,6 +61,9 @@ final class DeckPanel: NSPanel {
     timer?.invalidate()
     timer = nil
     orderOut(nil)
+    // Opening the app from a launcher makes it active. Hand that back, or the
+    // launcher takes the next press as a switch away from an app without windows.
+    if NSApp.isActive { NSApp.hide(nil) }
   }
 
   private func add() {

@@ -35,13 +35,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
       .sink { [weak self] count in self?.updateIcon(running: count) }
     control.start()
     Task { await checkNotifications() }
-    // A shortcut taken by another app would otherwise fail without a word.
-    if deck.notice != nil || deck.cards.isEmpty { panel.show() }
+    // Opening the app shows the deck. Starting with the Mac stays quiet unless
+    // something is wrong, such as a shortcut taken by another app.
+    let launch = NSAppleEventManager.shared().currentAppleEvent
+    let atLogin =
+      launch?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
+      == OSType(keyAELaunchedAsLogInItem)
+    if !atLogin || deck.notice != nil { panel.show() }
   }
 
-  // Opening the app again from Finder, Raycast or a launcher shows the deck.
+  // Opening the app again from Finder, Raycast or a launcher works like its shortcut.
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-    panel.show()
+    if panel.isKeyWindow { panel.hide() } else { panel.show() }
     return false
   }
 

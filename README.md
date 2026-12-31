@@ -14,7 +14,7 @@ cd thread-deck
 ./scripts/install.sh
 ```
 
-This puts **Thread Deck** in Applications and links the `thread-deck` command into `~/.local/bin`. Run the script again to update. To start it with your Mac, choose **Open at Login** in its menu bar menu.
+This puts **Thread Deck** in Applications and links the `thread-deck` command into `~/.local/bin`. Run the script again to update. To start it with your Mac, choose **Open at Login** in its menu bar menu. Opening the app again shows or closes the deck, so you can also bind it in a launcher.
 
 ## Keys
 
