@@ -9,6 +9,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
   private var keys: HotKeys?
   private var item: NSStatusItem?
   private var watcher: AnyCancellable?
+  private var notifications = "not asked yet"
   private lazy var control = Control { [weak self] in self?.answer($0) ?? "" }
   private lazy var panel = DeckPanel(
     deck: deck, run: { [weak self] in self?.run($0) }, open: { [weak self] in self?.open($0) })
@@ -33,6 +34,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     watcher = deck.$cards.map { $0.filter { $0.run != nil }.count }.removeDuplicates()
       .sink { [weak self] count in self?.updateIcon(running: count) }
     control.start()
+    Task { await checkNotifications() }
     // A shortcut taken by another app would otherwise fail without a word.
     if deck.notice != nil || deck.cards.isEmpty { panel.show() }
   }
@@ -53,11 +55,23 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
 
   private func run(_ id: String) {
     // Ask when the first run starts, so it is clear what the notifications are for.
-    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    Task {
+      _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+      await checkNotifications()
+    }
     Task {
       if let reason = await deck.run(id), !panel.isVisible {
-        notify(title: "Thread Deck", body: reason, link: nil)
+        notify(title: "Thread Deck", body: reason, action: id)
       }
+    }
+  }
+
+  private func checkNotifications() async {
+    let settings = await UNUserNotificationCenter.current().notificationSettings()
+    switch settings.authorizationStatus {
+    case .notDetermined: notifications = "not asked yet"
+    case .denied: notifications = "off in System Settings"
+    default: notifications = "allowed"
     }
   }
 
@@ -77,7 +91,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
     }
     let lines = deck.cards.map { "\($0.state)\t\($0.action.name)\t\($0.action.thread)" }
     let window = panel.isVisible ? "open" : "closed"
-    return (["Deck: \(window), shortcut: \(deck.config.shortcut)"] + lines
+    return (["Deck: \(window), shortcut: \(deck.config.shortcut), notifications: \(notifications)"] + lines
       + (deck.notice.map { ["Notice: \($0)"] } ?? [])).joined(separator: "\n")
   }
 
@@ -98,15 +112,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
       : outcome.needsAnswer ? "\(card.action.name) needs your answer" : "\(card.action.name) failed"
     notify(
       title: title, body: Reply.summary(outcome.reply ?? outcome.error ?? ""),
-      link: card.snapshot?.appLink)
+      action: card.id, link: outcome.needsAnswer ? card.snapshot?.appLink : nil)
   }
 
-  private func notify(title: String, body: String, link: URL?) {
+  private func notify(title: String, body: String, action: String, link: URL? = nil) {
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = body
     content.sound = .default
-    if let link { content.userInfo = ["link": link.absoluteString] }
+    content.userInfo = ["action": action, "link": link?.absoluteString ?? ""]
     UNUserNotificationCenter.current().add(
       UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
   }
@@ -118,9 +132,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotifica
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
   ) async {
-    let link = response.notification.request.content.userInfo["link"] as? String
+    let info = response.notification.request.content.userInfo
+    let (link, action) = (info["link"] as? String ?? "", info["action"] as? String ?? "")
     await MainActor.run {
-      if let link, let url = URL(string: link) { NSWorkspace.shared.open(url) } else { panel.show() }
+      // A question can only be answered in T3 Code. Results are in the deck.
+      if let url = URL(string: link) { return _ = NSWorkspace.shared.open(url) }
+      deck.select(action)
+      panel.show()
     }
   }
 

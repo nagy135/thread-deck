@@ -33,7 +33,7 @@ struct DeckView: View {
       Divider()
       footer
     }
-    .frame(width: 860, height: 520)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
     .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.13)))
     .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -128,7 +128,7 @@ private struct StatusLabel: View {
     case .working, .queued: .blue
     case .needsAnswer: .orange
     case .failed, .unavailable: .red
-    case .ready: .green
+    case .ready: card.snapshot?.wasStopped == true ? .gray : .green
     case .loading: .gray
     }
   }
@@ -143,10 +143,11 @@ private struct StatusLabel: View {
     case .failed: return "Failed"
     case .unavailable: return "Can’t reach thread"
     case .ready:
+      if card.snapshot?.wasStopped == true { return "Stopped" }
       guard let updated = card.snapshot?.updated else { return "Ready" }
       let age = now.timeIntervalSince(updated)
-      if age < 60 { return "Active just now" }
-      return "Active " + Self.age(age) + " ago"
+      let word = card.snapshot?.thread.settled == true ? "Settled" : "Active"
+      return age < 60 ? "\(word) just now" : "\(word) \(Self.age(age)) ago"
     }
   }
 
@@ -173,8 +174,10 @@ private struct Detail: View {
       HStack(alignment: .top, spacing: 12) {
         VStack(alignment: .leading, spacing: 4) {
           Text(card.action.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
-          Text(card.snapshot?.thread.title ?? card.action.thread)
-            .foregroundStyle(.secondary).lineLimit(1)
+          let title = card.snapshot?.thread.title ?? card.action.thread
+          if title != card.action.name {
+            Text(title).foregroundStyle(.secondary).lineLimit(1)
+          }
         }
         Spacer()
         Button("Open thread") { open(card) }.disabled(card.snapshot?.appLink == nil)
@@ -186,6 +189,9 @@ private struct Detail: View {
         Text("Sends").foregroundStyle(.secondary)
         Text(card.action.message).font(.system(size: 12, design: .monospaced)).lineLimit(2)
         if card.action.fresh { Text("with fresh context").foregroundStyle(.secondary) }
+        if let page = card.page {
+          Text("Page from \(page.date.formatted(Self.when(page.date)))").foregroundStyle(.secondary)
+        }
         Spacer(minLength: 0)
         if let key = card.action.shortcut, let shortcut = try? Shortcut(key) {
           Text(shortcut.caps.joined()).foregroundStyle(.secondary)
@@ -193,6 +199,10 @@ private struct Detail: View {
       }
       .font(.system(size: 12)).padding(.horizontal, 18).padding(.bottom, 12)
       Divider()
+      if let page = card.page {
+        PageView(page: page)
+        Divider()
+      }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
           if let problem {
@@ -208,7 +218,13 @@ private struct Detail: View {
         .font(.system(size: 13)).frame(maxWidth: .infinity, alignment: .leading).padding(18)
       }
       .id(card.id)
+      .frame(maxHeight: card.page == nil ? .infinity : 132)
     }
+  }
+
+  private static func when(_ date: Date) -> Date.FormatStyle {
+    let time = Date.FormatStyle().hour().minute()
+    return Calendar.current.isDateInToday(date) ? time : time.day().month(.abbreviated)
   }
 
   private var problem: String? {

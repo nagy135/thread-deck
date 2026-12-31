@@ -11,6 +11,7 @@ struct Card: Identifiable, Equatable {
 
   var action: Action
   var snapshot: Snapshot?
+  var page: Page?
   /// Why the thread could not be read.
   var problem: String?
   /// Why the last run failed. Kept until the thread moves on.
@@ -175,10 +176,12 @@ final class Deck: ObservableObject {
     defer { refreshing.remove(id) }
     let result: Swift.Result<Snapshot, Error>
     do { result = .success(try await t3.show(card.action.thread)) } catch { result = .failure(error) }
+    let page = await t3.latestPage(card.action.thread)
     update(id) {
       // The action can point at another thread by now.
       guard $0.action.thread == card.action.thread else { return }
       $0.checked = Date()
+      $0.page = page
       switch result {
       case .success(let snapshot):
         if snapshot.thread != $0.snapshot?.thread { $0.runProblem = nil }
@@ -242,8 +245,20 @@ final class Deck: ObservableObject {
     if !outcome.isComplete, !outcome.needsAnswer {
       update(id) { $0.runProblem = outcome.error ?? "The run ended as \(outcome.status)." }
     }
+    if action.settle, outcome.isComplete { await settle(id) }
     if let card = cards.first(where: { $0.id == id }) { finished?(card, outcome) }
     return nil
+  }
+
+  private func settle(_ id: String) async {
+    // Leave the thread alone if it has moved on since the reply.
+    guard let card = cards.first(where: { $0.id == id }), card.state == .ready else { return }
+    do {
+      try await t3.settle(card.action.thread)
+      await refresh(id)
+    } catch {
+      update(id) { $0.runProblem = "The run finished, but the thread was not settled. \(error)" }
+    }
   }
 
   private static func busy(_ action: Action) -> String { "\(action.name) is already running." }

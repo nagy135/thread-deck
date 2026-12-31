@@ -6,7 +6,7 @@ import XCTest
 /// `show.json`, `send.json` and `send.code` in its folder set the answers.
 struct FakeT3 {
   let folder: URL
-  var t3: T3 { T3(path: folder.appendingPathComponent("t3").path) }
+  var t3: T3 { T3(path: folder.appendingPathComponent("t3").path, attachments: folder) }
   var config: URL { folder.appendingPathComponent("config/config.json") }
 
   init() throws {
@@ -19,6 +19,7 @@ struct FakeT3 {
         [ -f show.json ] || { echo "Thread $3 was not found. Thread ids belong to one environment" >&2; exit 1; }
         cat show.json; exit 0
       fi
+      if [ "$2" = settle ]; then echo "$3" >> settles; [ ! -f stuck ] || { echo "No." >&2; exit 1; }; exit 0; fi
       echo "$@" >> sends; cat >> messages; echo >> messages
       while [ -f hold ]; do sleep 0.02; done
       [ -f send.json ] || { echo "Lost the connection to T3 Code." >&2; exit 1; }

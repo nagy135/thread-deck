@@ -115,9 +115,90 @@ final class DeckTests: XCTestCase {
       refusal, "Runtimes was not sent. T3 Code on this Mac has no thread with this ID.")
     XCTAssertEqual(deck.cards[0].state, .unavailable)
     do {
-      _ = try await T3(path: "/nowhere/t3").show("a-1")
+      _ = try await T3(path: "/nowhere/t3", attachments: fake.folder).show("a-1")
       XCTFail("Expected an error")
     } catch { XCTAssertTrue("\(error)".contains("Cannot start /nowhere/t3"), "\(error)") }
+  }
+
+  func testSettlesOnlyAfterASuccessfulRun() async throws {
+    let fake = try FakeT3()
+    try fake.show()
+    try fake.send(status: "completed")
+    var keep = action("Keep")
+    keep.settle = false
+    let deck = try fake.deck([action(), keep])
+    await deck.run(deck.cards[1].id)
+    try fake.send(status: "failed", error: "Broken", code: 1)
+    await deck.run(deck.cards[0].id)
+    try fake.send(status: "waiting", code: 2)
+    await deck.run(deck.cards[0].id)
+    XCTAssertEqual(fake.text("settles"), "")
+    try fake.send(status: "completed")
+    await deck.run(deck.cards[0].id)
+    XCTAssertEqual(fake.text("settles"), "thread-1\n")
+  }
+
+  func testDoesNotSettleAThreadThatMovedOn() async throws {
+    let fake = try FakeT3()
+    try fake.show()
+    try fake.send(status: "completed")
+    try fake.hold(true)
+    let deck = try fake.deck([action()])
+    let run = Task { await deck.run(deck.cards[0].id) }
+    await eventually("the message went out") { !fake.text("sends").isEmpty }
+    try fake.show(status: "running", active: "run-9")
+    try fake.hold(false)
+    _ = await run.value
+    XCTAssertEqual(fake.text("settles"), "")
+  }
+
+  func testReportsAFailedSettle() async throws {
+    let fake = try FakeT3()
+    try fake.show()
+    try fake.send(status: "completed", reply: "ok")
+    try Data().write(to: fake.folder.appendingPathComponent("stuck"))
+    let deck = try fake.deck([action()])
+    await deck.run(deck.cards[0].id)
+    XCTAssertEqual(
+      deck.cards[0].runProblem, "The run finished, but the thread was not settled. No.")
+  }
+
+  func testFindsTheNewestPageOfThisThreadOnly() async throws {
+    let fake = try FakeT3()
+    let t3 = fake.t3
+    func add(_ thread: String, _ age: Double, suffix: String = "-html.html") throws -> String {
+      let name = "\(thread)-\(UUID().uuidString.lowercased())\(suffix)"
+      let file = fake.folder.appendingPathComponent(name)
+      try Data("<p>hi</p>".utf8).write(to: file)
+      try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: file.path)
+      return name
+    }
+    let none = await t3.latestPage("thread-1")
+    XCTAssertNil(none)
+    _ = try add("thread-1", 60)
+    let newest = try add("thread-1", 30)
+    _ = try add("thread-1-2", 5)
+    _ = try add("thread-1", 5, suffix: "-html.html.txt")
+    _ = try add("thread-1", 5, suffix: ".png")
+    let page = await t3.latestPage("thread-1")
+    XCTAssertEqual(page?.file.lastPathComponent, newest)
+    let launched = try add("mcp-launch-abc", 1)
+    let other = await t3.latestPage("mcp:launch:abc")
+    XCTAssertEqual(other?.file.lastPathComponent, launched)
+    _ = try add(String(repeating: "a", count: 80), 1)
+    let cut = await t3.latestPage(String(repeating: "a", count: 90))
+    XCTAssertNil(cut, "A cut-off name could belong to another thread")
+  }
+
+  func testAStoppedThreadIsNotAFailure() async throws {
+    let fake = try FakeT3()
+    let deck = try fake.deck([action()])
+    for (status, state) in [("interrupted", Card.State.ready), ("failed", .failed)] {
+      try fake.show(status: status)
+      await deck.refresh(deck.cards[0].id)
+      XCTAssertEqual(deck.cards[0].state, state)
+    }
   }
 
   func testFreshContextIsPassedOn() async throws {

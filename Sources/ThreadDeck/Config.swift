@@ -7,13 +7,18 @@ struct Action: Codable, Identifiable, Equatable {
   var message: String
   /// Starts a new provider session, so the message has to make sense on its own.
   var fresh = false
+  /// Takes the thread off the active list after a successful run.
+  var settle = true
   var shortcut: String?
 
-  init(name: String, thread: String, message: String, fresh: Bool = false, shortcut: String? = nil) {
+  init(name: String, thread: String, message: String, fresh: Bool = false, settle: Bool = true,
+    shortcut: String? = nil
+  ) {
     self.name = name
     self.thread = thread
     self.message = message
     self.fresh = fresh
+    self.settle = settle
     self.shortcut = shortcut
   }
 
@@ -24,6 +29,7 @@ struct Action: Codable, Identifiable, Equatable {
     thread = try values.decode(String.self, forKey: .thread)
     message = try values.decode(String.self, forKey: .message)
     fresh = try values.decodeIfPresent(Bool.self, forKey: .fresh) ?? false
+    settle = try values.decodeIfPresent(Bool.self, forKey: .settle) ?? true
     shortcut = try values.decodeIfPresent(String.self, forKey: .shortcut)
     id = try values.decodeIfPresent(String.self, forKey: .id) ?? "\(name)|\(thread)"
   }
@@ -101,6 +107,13 @@ struct Config: Codable, Equatable {
 }
 
 enum ThreadReference {
+  /// Turns a thread's web address into one the desktop app opens.
+  static func appLink(_ address: String) -> URL? {
+    let web = "https://app.t3.codes/threads/"
+    guard address.hasPrefix(web) else { return nil }
+    return URL(string: "t3code://threads/" + address.dropFirst(web.count))
+  }
+
   /// Accepts a bare ID, a T3 Code link, or the Markdown link agents print.
   static func parse(_ text: String) -> String? {
     var text = text.trimmingCharacters(in: .whitespacesAndNewlines)

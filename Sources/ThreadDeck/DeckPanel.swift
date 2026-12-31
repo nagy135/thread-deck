@@ -1,12 +1,14 @@
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
+import WebKit
 
 final class DeckPanel: NSPanel {
   private let deck: Deck
   private let run: (String) -> Void
   private let open: (Card) -> Void
   private var timer: Timer?
+  static let size = NSSize(width: 1120, height: 800)
   override var canBecomeKey: Bool { true }
 
   init(deck: Deck, run: @escaping (String) -> Void, open: @escaping (Card) -> Void) {
@@ -14,7 +16,7 @@ final class DeckPanel: NSPanel {
     self.run = run
     self.open = open
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 860, height: 520),
+      contentRect: NSRect(origin: .zero, size: Self.size),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     title = "Thread Deck"
     isOpaque = false
@@ -25,8 +27,10 @@ final class DeckPanel: NSPanel {
     hidesOnDeactivate = false
     isMovableByWindowBackground = true
     collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-    contentView = NSHostingView(
+    let host = NSHostingView(
       rootView: DeckView(deck: deck, run: run, open: open, add: { [weak self] in self?.add() }))
+    host.sizingOptions = []
+    contentView = host
   }
 
   func toggle() { if isVisible { hide() } else { show() } }
@@ -36,9 +40,14 @@ final class DeckPanel: NSPanel {
     if let id = deck.selection { deck.select(id) }
     let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
     if !isVisible, let frame = screen?.visibleFrame {
-      setFrameOrigin(
-        NSPoint(x: frame.midX - self.frame.width / 2, y: frame.midY - self.frame.height / 2))
+      let size = NSSize(
+        width: min(Self.size.width, frame.width - 40), height: min(Self.size.height, frame.height - 40))
+      setFrame(
+        NSRect(
+          x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width,
+          height: size.height), display: true)
     }
+    if pageHasFocus { makeFirstResponder(nil) }
     makeKeyAndOrderFront(nil)
     deck.refreshDue()
     timer?.invalidate()
@@ -68,7 +77,19 @@ final class DeckPanel: NSPanel {
 
   override func sendEvent(_ event: NSEvent) {
     if event.type == .keyDown, handle(event) { return }
+    // Clicking beside a page gives the keys back to the deck.
+    if event.type == .leftMouseDown, pageHasFocus,
+      !Self.isInPage(contentView?.hitTest(event.locationInWindow))
+    {
+      makeFirstResponder(nil)
+    }
     super.sendEvent(event)
+  }
+
+  private var pageHasFocus: Bool { Self.isInPage(firstResponder as? NSView) }
+
+  private static func isInPage(_ view: NSView?) -> Bool {
+    sequence(first: view, next: { $0?.superview }).prefix { $0 != nil }.contains { $0 is WKWebView }
   }
 
   /// Returns true when the deck used the key.
@@ -77,6 +98,8 @@ final class DeckPanel: NSPanel {
     let code = Int(event.keyCode)
     if deck.draft != nil { return handleEditing(code, mods) }
     guard !event.isARepeat || [kVK_DownArrow, kVK_UpArrow].contains(code) else { return true }
+    // After a click in a page, plain keys belong to it. A digit typed there must not run anything.
+    if pageHasFocus, code != kVK_Escape, !mods.contains(.command) { return false }
     switch (code, mods) {
     case (kVK_Escape, []): hide()
     case (kVK_DownArrow, []), (kVK_ANSI_J, .control), (kVK_ANSI_N, .control): deck.move(1)

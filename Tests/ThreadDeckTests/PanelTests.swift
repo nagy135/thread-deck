@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import WebKit
 import XCTest
 
 @testable import ThreadDeck
@@ -44,6 +45,45 @@ final class PanelTests: XCTestCase {
     XCTAssertEqual(deck.draft?.shortcut, "alt+shift+2")
     XCTAssertTrue(press(panel, kVK_Escape))
     XCTAssertNil(deck.draft)
+  }
+
+  func testPageLoadsKeepsItsKeysAndHandsOutLinks() async throws {
+    let fake = try FakeT3()
+    let file = fake.folder.appendingPathComponent("page.html")
+    try """
+      <a id=t href="https://app.t3.codes/threads/env-1/a%3Ab">t</a>
+      <a id=w target=_blank href="https://example.com/x">w</a>
+      <a id=f href="file:///etc/hosts">f</a><script>document.title = "ran"</script>
+      """.write(to: file, atomically: true, encoding: .utf8)
+    let coordinator = PageView.Coordinator()
+    var links: [String] = []
+    coordinator.openLink = { links.append($0.absoluteString) }
+    let web = DeckWebView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+    web.navigationDelegate = coordinator
+    web.uiDelegate = coordinator
+    web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+    coordinator.show(Page(file: file, date: Date()), in: web)
+    await eventually("the page ran its script") { web.title == "ran" }
+    for id in ["t", "w", "f"] {
+      _ = try? await web.evaluateJavaScript("document.getElementById('\(id)').click(); 1")
+    }
+    _ = try? await web.evaluateJavaScript("location.href = 'https://example.com/elsewhere'; 1")
+    await eventually("both links opened") { links.count >= 2 }
+    try await Task.sleep(for: .milliseconds(200))
+    XCTAssertEqual(links.sorted(), ["https://example.com/x", "t3code://threads/env-1/a%3Ab"])
+    XCTAssertEqual(web.title, "ran", "The page must stay")
+
+    var ran = 0
+    let deck = try fake.deck([Action(name: "One", thread: "thread-1", message: "go")])
+    let panel = DeckPanel(deck: deck, run: { _ in ran += 1 }, open: { _ in })
+    panel.contentView?.addSubview(web)
+    XCTAssertTrue(panel.makeFirstResponder(web))
+    XCTAssertFalse(press(panel, kVK_ANSI_1))
+    XCTAssertFalse(press(panel, kVK_Return))
+    XCTAssertEqual(ran, 0, "Keys typed in a page must not run actions")
+    panel.makeFirstResponder(nil)
+    XCTAssertTrue(press(panel, kVK_ANSI_1))
+    XCTAssertEqual(ran, 1)
   }
 
   /// Set THREAD_DECK_RENDER to a folder to save pictures of each state.
@@ -91,7 +131,7 @@ final class PanelTests: XCTestCase {
     let view = try XCTUnwrap(panel.contentView)
     view.layoutSubtreeIfNeeded()
     try await Task.sleep(for: .milliseconds(150))
-    XCTAssertEqual(view.fittingSize, NSSize(width: 860, height: 520))
+    XCTAssertEqual(view.frame.size, DeckPanel.size)
     guard let folder else { return }
     let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: bitmap)

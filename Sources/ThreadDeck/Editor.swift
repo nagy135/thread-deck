@@ -47,6 +47,11 @@ struct Editor: View {
           }
         }
         GridRow {
+          label("When done")
+          Toggle("Settle the thread", isOn: draft.settle)
+            .help("The next run brings it back. A thread that failed or has a question stays active.")
+        }
+        GridRow {
           label("Shortcut")
           HStack {
             Button(shortcutTitle) { deck.isRecording.toggle() }
